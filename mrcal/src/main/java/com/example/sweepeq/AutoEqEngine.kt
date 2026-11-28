@@ -349,10 +349,20 @@ internal object AutoEqPipeline {
         return out
     }
 
-    fun runPeq(runs: List<SweepResult>, bt: Boolean, device: Int, p: Params, cal: Cal?, smoothDen: Int, verify: Boolean): Report {
+    /** calApprox = the correction `cal` is only a typical-error estimate, so the run is not treated as calibrated. */
+    fun runPeq(
+        runs: List<SweepResult>,
+        bt: Boolean,
+        device: Int,
+        p: Params,
+        cal: Cal?,
+        smoothDen: Int,
+        verify: Boolean,
+        calApprox: Boolean = false,
+    ): Report {
         val g = Pipeline.grid()
         val m = Pipeline.measure(runs, g, 0.5 / smoothDen, cal, -1e9)
-        val calibrated = cal != null
+        val calibrated = cal != null && !calApprox
         val target = DoubleArray(g.size) { Targets.at(device, g[it], p) }
         val resid = DoubleArray(g.size) { if (m.level[it].isNaN()) Double.NaN else m.level[it] - target[it] }
         val conf = DoubleArray(g.size) { Confidence.weight(g[it], m.snr[it], m.sigma[it], bt, calibrated, resid[it], p) }
