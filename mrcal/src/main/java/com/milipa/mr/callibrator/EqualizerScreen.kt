@@ -1,5 +1,6 @@
 package com.milipa.mr.callibrator
 
+import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -24,8 +25,8 @@ import kotlin.math.sqrt
 private val BAND_C = intArrayOf(63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
 
 /**
- * A sound group is a frequency range (or two). Each of the nine bands (one octave wide) gets a weight
- * from how much of its octave lies inside the range, so the groups follow the real frequency ranges.
+ * A sound group is one or two frequency ranges. Each of the nine bands (one octave wide) gets a weight
+ * from how much of its octave lies inside the ranges, so the groups follow real frequency ranges.
  */
 private class SoundGroup(val nameRes: Int, val rangeText: String, ranges: List<Pair<Double, Double>>) {
     val w: DoubleArray = weights(ranges)
@@ -51,24 +52,28 @@ private class SoundGroup(val nameRes: Int, val rangeText: String, ranges: List<P
     }
 }
 
-// The four main groups
-private val MAIN_GROUPS = listOf(
-    SoundGroup(R.string.grp_bass, "20–250 Hz", listOf(20.0 to 250.0)),
-    SoundGroup(R.string.grp_vocals, "250 Hz–4 kHz", listOf(250.0 to 4000.0)),
-    SoundGroup(R.string.grp_instruments, "125–500 Hz + 2–8 kHz", listOf(125.0 to 500.0, 2000.0 to 8000.0)),
-    SoundGroup(R.string.grp_other, "6–20 kHz", listOf(6000.0 to 20000.0)),
+// Simple mode: four everyday groups
+private val SIMPLE_GROUPS = listOf(
+    SoundGroup(R.string.g_bass, "20-250 Hz", listOf(20.0 to 250.0)),
+    SoundGroup(R.string.g_vocal, "250 Hz - 4 kHz", listOf(250.0 to 4000.0)),
+    SoundGroup(R.string.g_clarity, "2-6 kHz", listOf(2000.0 to 6000.0)),
+    SoundGroup(R.string.g_treble, "4-20 kHz", listOf(4000.0 to 20000.0)),
 )
 
-// Hidden advanced groups: the standard audio-engineering band names, plus the ITU-T G.712 speech band
+// Advanced mode: finer groups (the simple groups are hidden and disabled while these are shown)
 private val ADVANCED_GROUPS = listOf(
-    SoundGroup(R.string.adv_sub_bass, "20–60 Hz", listOf(20.0 to 60.0)),
-    SoundGroup(R.string.adv_bass, "60–250 Hz", listOf(60.0 to 250.0)),
-    SoundGroup(R.string.adv_low_mid, "250–500 Hz", listOf(250.0 to 500.0)),
-    SoundGroup(R.string.adv_mid, "500 Hz–2 kHz", listOf(500.0 to 2000.0)),
-    SoundGroup(R.string.adv_upper_mid, "2–4 kHz", listOf(2000.0 to 4000.0)),
-    SoundGroup(R.string.adv_presence, "4–6 kHz", listOf(4000.0 to 6000.0)),
-    SoundGroup(R.string.adv_brilliance, "6–20 kHz", listOf(6000.0 to 20000.0)),
-    SoundGroup(R.string.adv_speech, "300–3400 Hz", listOf(300.0 to 3400.0)),
+    SoundGroup(R.string.g_deep_bass, "20-60 Hz", listOf(20.0 to 60.0)),
+    SoundGroup(R.string.g_bass, "60-250 Hz", listOf(60.0 to 250.0)),
+    SoundGroup(R.string.g_drums, "60-250 Hz + 3-8 kHz", listOf(60.0 to 250.0, 3000.0 to 8000.0)),
+    SoundGroup(R.string.g_warmth, "125-400 Hz", listOf(125.0 to 400.0)),
+    SoundGroup(R.string.g_vocals, "300-3400 Hz", listOf(300.0 to 3400.0)),
+    SoundGroup(R.string.g_instruments, "200 Hz - 8 kHz", listOf(200.0 to 8000.0)),
+    SoundGroup(R.string.g_guitar, "80-1200 Hz + 2-5 kHz", listOf(80.0 to 1200.0, 2000.0 to 5000.0)),
+    SoundGroup(R.string.g_strings, "130 Hz - 4 kHz", listOf(130.0 to 4000.0)),
+    SoundGroup(R.string.g_piano, "27-4200 Hz", listOf(27.5 to 4200.0)),
+    SoundGroup(R.string.g_brilliance, "6-20 kHz", listOf(6000.0 to 20000.0)),
+    SoundGroup(R.string.g_air, "10-20 kHz", listOf(10000.0 to 20000.0)),
+    SoundGroup(R.string.g_soundstage, "2-5 kHz + 8-12 kHz", listOf(2000.0 to 5000.0, 8000.0 to 12000.0)),
 )
 
 @Composable
@@ -120,6 +125,13 @@ internal fun NameDialog(title: String, initial: String, onConfirm: (String) -> U
     )
 }
 
+private fun loadAdvanced(ctx: Context): Boolean =
+    ctx.getSharedPreferences("mrcal", Context.MODE_PRIVATE).getBoolean("advanced_groups", false)
+
+private fun saveAdvanced(ctx: Context, v: Boolean) {
+    ctx.getSharedPreferences("mrcal", Context.MODE_PRIVATE).edit().putBoolean("advanced_groups", v).apply()
+}
+
 /** Manual 9-band equalizer talking to Samsung's Sound quality and effects app, with sound groups and saved settings. */
 @Composable
 fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Double>) -> Unit) {
@@ -128,7 +140,7 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
     var presets by remember { mutableStateOf(Store.loadPresets(ctx)) }
     var saveDialog by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<EqPreset?>(null) }
-    var showAdvanced by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(loadAdvanced(ctx)) }
     val levels = IntArray(9) { SamsungEq.clamp(bands[it]) }
     val lineColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant
@@ -146,22 +158,20 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
     ) {
         ElevatedCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.groups_title), style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.groups_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    FilledTonalButton(onClick = {
+                        advanced = !advanced
+                        saveAdvanced(ctx, advanced)
+                    }) { Text(stringResource(if (advanced) R.string.mode_simple else R.string.mode_advanced)) }
+                }
+                if (advanced) {
+                    Text(stringResource(R.string.adv_groups_hint), style = MaterialTheme.typography.bodySmall)
+                }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Column {
-                        MAIN_GROUPS.forEach { grp -> GroupSlider(grp, bands, onBands) }
-                    }
-                }
-                TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                    Text(stringResource(if (showAdvanced) R.string.adv_hide else R.string.adv_show))
-                }
-                if (showAdvanced) {
-                    Text(stringResource(R.string.adv_groups_title), style = MaterialTheme.typography.titleSmall)
-                    Text(stringResource(R.string.adv_groups_hint), style = MaterialTheme.typography.bodySmall)
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Column {
-                            ADVANCED_GROUPS.forEach { grp -> GroupSlider(grp, bands, onBands) }
-                        }
+                        val list = if (advanced) ADVANCED_GROUPS else SIMPLE_GROUPS
+                        list.forEach { grp -> GroupSlider(grp, bands, onBands) }
                     }
                 }
             }
