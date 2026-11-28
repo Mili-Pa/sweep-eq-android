@@ -164,6 +164,7 @@ internal fun TestScreen(
     var bt by remember { mutableStateOf(false) }
     var runsN by remember { mutableIntStateOf(1) }
     var micMode by remember { mutableIntStateOf(0) }
+    var micCorr by remember { mutableStateOf(false) }
     var strength by remember { mutableFloatStateOf(0.75f) }
     var running by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
@@ -205,6 +206,7 @@ internal fun TestScreen(
         val useBt = bt
         val n = runsN
         val mic = micMode
+        val useCorr = micCorr
         val feed = showSpectrum
         if (feed) spectrum.reset()
         thread {
@@ -230,7 +232,9 @@ internal fun TestScreen(
                     )
                 }
                 status = ctx.getString(R.string.st_analyzing)
-                report = AutoEqPipeline.runPeq(results, useBt, 5, Params(), null, 3, false)
+                report = AutoEqPipeline.runPeq(
+                    results, useBt, 5, Params(), if (useCorr) approxMicCal() else null, 3, false, useCorr
+                )
                 status = ctx.getString(R.string.st_done)
             } catch (e: CancellationException) {
                 status = ctx.getString(R.string.st_canceled)
@@ -282,7 +286,7 @@ internal fun TestScreen(
                 Box {
                     OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth(), enabled = !running) {
                         Text(
-                            target?.let { it.name + " · " + stringResource(Targets.confidenceRes(it.confidence)) }
+                            target?.let { it.name + " - " + stringResource(Targets.confidenceRes(it.confidence)) }
                                 ?: stringResource(R.string.curve_pick)
                         )
                     }
@@ -297,7 +301,7 @@ internal fun TestScreen(
                                 )
                                 items.forEach { t ->
                                     DropdownMenuItem(
-                                        text = { Text(t.name + " · " + stringResource(Targets.confidenceRes(t.confidence))) },
+                                        text = { Text(t.name + " - " + stringResource(Targets.confidenceRes(t.confidence))) },
                                         onClick = { onSelect(t.id); menuOpen = false; report = null },
                                     )
                                 }
@@ -308,7 +312,7 @@ internal fun TestScreen(
                 target?.let { t ->
                     if (t.application.isNotEmpty()) Text(t.application, style = MaterialTheme.typography.bodyMedium)
                     if (t.sourceNote.isNotEmpty()) Text(t.sourceNote, style = MaterialTheme.typography.bodySmall)
-                    t.limitations.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    t.limitations.forEach { Text("- $it", style = MaterialTheme.typography.bodySmall) }
                 }
                 TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.open_library)) }
             }
@@ -331,6 +335,11 @@ internal fun TestScreen(
                         FilterChip(selected = micMode == i, onClick = { micMode = i }, label = { Text(stringResource(res)) }, enabled = !running && !live)
                     }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.mic_corr), Modifier.weight(1f))
+                    Switch(checked = micCorr, onCheckedChange = { micCorr = it }, enabled = !running)
+                }
+                Text(stringResource(R.string.mic_corr_info), style = MaterialTheme.typography.bodySmall)
                 Text(stringResource(R.string.strength_label, (strength * 100).toInt()), style = MaterialTheme.typography.labelLarge)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Slider(value = strength, onValueChange = { strength = it }, valueRange = 0.25f..1f)
@@ -409,7 +418,7 @@ internal fun TestScreen(
                             SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
                                 val lbl = if (hz >= 1000) "${hz / 1000}k" else "$hz"
                                 Text(
-                                    String.format(Locale.US, "%s Hz: %+.1f dB → %d", lbl, bp.gains[i], bp.levels[i]) + (if (bp.lowConf[i]) lowSuffix else ""),
+                                    String.format(Locale.US, "%s Hz: %+.1f dB -> %d", lbl, bp.gains[i], bp.levels[i]) + (if (bp.lowConf[i]) lowSuffix else ""),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
