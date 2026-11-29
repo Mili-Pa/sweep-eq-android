@@ -1,6 +1,13 @@
 package com.milipa.mr.callibrator
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -142,6 +149,8 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
     var renaming by remember { mutableStateOf<EqPreset?>(null) }
     var advanced by remember { mutableStateOf(loadAdvanced(ctx)) }
     val levels = IntArray(9) { SamsungEq.clamp(bands[it]) }
+    // the chart follows the sliders smoothly
+    val animLevels = List(9) { i -> animateFloatAsState(levels[i].toFloat(), tween(250), label = "level").value }
     val lineColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val okMsg = stringResource(R.string.applied_ok)
@@ -156,99 +165,129 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ElevatedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.groups_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    FilledTonalButton(onClick = {
-                        advanced = !advanced
-                        saveAdvanced(ctx, advanced)
-                    }) { Text(stringResource(if (advanced) R.string.mode_simple else R.string.mode_advanced)) }
-                }
-                if (advanced) {
-                    Text(stringResource(R.string.adv_groups_hint), style = MaterialTheme.typography.bodySmall)
-                }
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Column {
-                        val list = if (advanced) ADVANCED_GROUPS else SIMPLE_GROUPS
-                        list.forEach { grp -> GroupSlider(grp, bands, onBands) }
-                    }
-                }
-            }
-        }
-
-        ElevatedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.eq_title), style = MaterialTheme.typography.titleMedium)
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Canvas(Modifier.fillMaxWidth().height(150.dp)) {
-                            val w = size.width
-                            val h = size.height
-                            fun x(i: Int): Float = w * (i + 0.5f) / 9f
-                            fun y(v: Double): Float = h / 2f - (v.toFloat().coerceIn(-12f, 12f) / 12f) * (h / 2f)
-                            for (g in listOf(-10, -5, 0, 5, 10)) {
-                                drawLine(gridColor, Offset(0f, y(g.toDouble())), Offset(w, y(g.toDouble())), strokeWidth = if (g == 0) 3f else 1f)
-                            }
-                            val p = Path()
-                            levels.forEachIndexed { i, d -> if (i == 0) p.moveTo(x(i), y(d.toDouble())) else p.lineTo(x(i), y(d.toDouble())) }
-                            drawPath(p, lineColor, style = Stroke(width = 5f))
-                            levels.forEachIndexed { i, d -> drawCircle(lineColor, 7f, Offset(x(i), y(d.toDouble()))) }
-                        }
-                        SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", Modifier.width(44.dp))
-                                Slider(
-                                    value = bands[i].toFloat().coerceIn(-10f, 10f),
-                                    onValueChange = { v -> onBands(bands.toMutableList().also { it[i] = Math.round(v).toDouble() }) },
-                                    valueRange = -10f..10f,
-                                    steps = 19,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text("${levels[i]}", Modifier.width(36.dp))
-                            }
+        Appear(0) {
+            ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.groups_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        FilledTonalButton(onClick = {
+                            advanced = !advanced
+                            saveAdvanced(ctx, advanced)
+                        }) {
+                            AnimatedContent(
+                                targetState = advanced,
+                                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                                label = "modeLabel",
+                            ) { adv -> Text(stringResource(if (adv) R.string.mode_simple else R.string.mode_advanced)) }
                         }
                     }
-                }
-                Button(onClick = {
-                    status = SamsungEq.apply(ctx, levels).fold(
-                        { ok -> if (ok) okMsg else badMsg },
-                        { e -> ctx.getString(R.string.st_error, e.message ?: "") })
-                }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
-                FilledTonalButton(onClick = {
-                    status = SamsungEq.read(ctx).fold(
-                        { v -> onBands(v.map { it.toDouble() }); ctx.getString(R.string.current_values, v.joinToString(", ")) },
-                        { e -> ctx.getString(R.string.st_error, e.message ?: "") })
-                }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.read_current)) }
-                OutlinedButton(onClick = { onBands(List(9) { 0.0 }) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.zero_sliders))
-                }
-                TextButton(onClick = {
-                    SamsungEq.openEqualizer(ctx).onFailure { status = ctx.getString(R.string.st_error, it.message ?: "") }
-                }) { Text(stringResource(R.string.open_samsung)) }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-
-        ElevatedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.presets_title), style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { saveDialog = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.preset_save)) }
-                if (presets.isEmpty()) Text(stringResource(R.string.preset_empty), style = MaterialTheme.typography.bodySmall)
-                presets.forEach { pr ->
-                    OutlinedCard {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(pr.name, style = MaterialTheme.typography.titleSmall)
-                            if (pr.output.isNotEmpty()) {
-                                Text(stringResource(R.string.preset_output, pr.output), style = MaterialTheme.typography.bodySmall)
+                    AnimatedContent(
+                        targetState = advanced,
+                        transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
+                        label = "groups",
+                    ) { adv ->
+                        Column {
+                            if (adv) {
+                                Text(stringResource(R.string.adv_groups_hint), style = MaterialTheme.typography.bodySmall)
                             }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(pr.levels.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                                Column {
+                                    val list = if (adv) ADVANCED_GROUPS else SIMPLE_GROUPS
+                                    list.forEach { grp -> GroupSlider(grp, bands, onBands) }
+                                }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = { onBands(pr.levels.map { it.toDouble() }) }) { Text(stringResource(R.string.preset_load)) }
-                                TextButton(onClick = { renaming = pr }) { Text(stringResource(R.string.preset_rename)) }
-                                TextButton(onClick = { persist(presets.filter { it.id != pr.id }) }) { Text(stringResource(R.string.preset_delete)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        Appear(1) {
+            ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.eq_title), style = MaterialTheme.typography.titleMedium)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Canvas(Modifier.fillMaxWidth().height(150.dp)) {
+                                val w = size.width
+                                val h = size.height
+                                fun x(i: Int): Float = w * (i + 0.5f) / 9f
+                                fun y(v: Float): Float = h / 2f - (v.coerceIn(-12f, 12f) / 12f) * (h / 2f)
+                                for (g in listOf(-10, -5, 0, 5, 10)) {
+                                    drawLine(gridColor, Offset(0f, y(g.toFloat())), Offset(w, y(g.toFloat())), strokeWidth = if (g == 0) 3f else 1f)
+                                }
+                                val p = Path()
+                                animLevels.forEachIndexed { i, d -> if (i == 0) p.moveTo(x(i), y(d)) else p.lineTo(x(i), y(d)) }
+                                drawPath(p, lineColor, style = Stroke(width = 5f))
+                                animLevels.forEachIndexed { i, d -> drawCircle(lineColor, 7f, Offset(x(i), y(d))) }
+                            }
+                            SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", Modifier.width(44.dp))
+                                    Slider(
+                                        value = bands[i].toFloat().coerceIn(-10f, 10f),
+                                        onValueChange = { v -> onBands(bands.toMutableList().also { it[i] = Math.round(v).toDouble() }) },
+                                        valueRange = -10f..10f,
+                                        steps = 19,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text("${levels[i]}", Modifier.width(36.dp))
+                                }
+                            }
+                        }
+                    }
+                    Button(onClick = {
+                        status = SamsungEq.apply(ctx, levels).fold(
+                            { ok -> if (ok) okMsg else badMsg },
+                            { e -> ctx.getString(R.string.st_error, e.message ?: "") })
+                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
+                    FilledTonalButton(onClick = {
+                        status = SamsungEq.read(ctx).fold(
+                            { v -> onBands(v.map { it.toDouble() }); ctx.getString(R.string.current_values, v.joinToString(", ")) },
+                            { e -> ctx.getString(R.string.st_error, e.message ?: "") })
+                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.read_current)) }
+                    OutlinedButton(onClick = { onBands(List(9) { 0.0 }) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.zero_sliders))
+                    }
+                    TextButton(onClick = {
+                        SamsungEq.openEqualizer(ctx).onFailure { status = ctx.getString(R.string.st_error, it.message ?: "") }
+                    }) { Text(stringResource(R.string.open_samsung)) }
+                    AnimatedContent(
+                        targetState = status,
+                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                        label = "status",
+                    ) { s ->
+                        if (s.isNotEmpty()) Text(s, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        Appear(2) {
+            ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.presets_title), style = MaterialTheme.typography.titleMedium)
+                    Button(onClick = { saveDialog = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.preset_save)) }
+                    if (presets.isEmpty()) Text(stringResource(R.string.preset_empty), style = MaterialTheme.typography.bodySmall)
+                    presets.forEachIndexed { idx, pr ->
+                        key(pr.id) {
+                            Appear(idx) {
+                                OutlinedCard(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(pr.name, style = MaterialTheme.typography.titleSmall)
+                                        if (pr.output.isNotEmpty()) {
+                                            Text(stringResource(R.string.preset_output, pr.output), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                            Text(pr.levels.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(onClick = { onBands(pr.levels.map { it.toDouble() }) }) { Text(stringResource(R.string.preset_load)) }
+                                            TextButton(onClick = { renaming = pr }) { Text(stringResource(R.string.preset_rename)) }
+                                            TextButton(onClick = { persist(presets.filter { it.id != pr.id }) }) { Text(stringResource(R.string.preset_delete)) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
