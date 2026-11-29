@@ -7,6 +7,15 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -104,11 +114,14 @@ private fun peqText(rep: Report): String {
     return sb.toString()
 }
 
+/** The two curves are drawn in from left to right every time a new result appears. */
 @Composable
 private fun ResponseChart(rep: Report) {
     val cT = MaterialTheme.colorScheme.primary
     val cM = MaterialTheme.colorScheme.tertiary
     val grid = MaterialTheme.colorScheme.outlineVariant
+    val prog = remember(rep) { Animatable(0f) }
+    LaunchedEffect(rep) { prog.animateTo(1f, tween(900)) }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Canvas(Modifier.fillMaxWidth().height(180.dp)) {
@@ -138,8 +151,10 @@ private fun ResponseChart(rep: Report) {
                     }
                     drawPath(p, color, style = Stroke(width = 4f))
                 }
-                line(rep.target, cT)
-                line(rep.rel, cM)
+                clipRect(left = 0f, top = 0f, right = w * prog.value, bottom = h) {
+                    line(rep.target, cT)
+                    line(rep.rel, cM)
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 LegendItem(cT, stringResource(R.string.legend_target))
@@ -176,6 +191,7 @@ internal fun TestScreen(
     var pendingLive by remember { mutableStateOf(false) }
     val stopFlag = remember { AtomicBoolean(false) }
     val cancelFlag = remember { AtomicBoolean(false) }
+    val animProgress by animateFloatAsState(progress / 100f, tween(150), label = "progress")
 
     DisposableEffect(Unit) {
         onDispose {
@@ -280,115 +296,145 @@ internal fun TestScreen(
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ElevatedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.curve_title), style = MaterialTheme.typography.titleMedium)
-                Box {
-                    OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth(), enabled = !running) {
-                        Text(
-                            target?.let { it.name + " - " + stringResource(Targets.confidenceRes(it.confidence)) }
-                                ?: stringResource(R.string.curve_pick)
-                        )
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        Targets.categoryRes.forEach { (cat, labelRes) ->
-                            val items = targets.filter { it.category == cat }
-                            if (items.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
-                                    onClick = {},
-                                    enabled = false,
-                                )
-                                items.forEach { t ->
+        Appear(0) {
+            ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.curve_title), style = MaterialTheme.typography.titleMedium)
+                    Box {
+                        OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth(), enabled = !running) {
+                            Text(
+                                target?.let { it.name + " - " + stringResource(Targets.confidenceRes(it.confidence)) }
+                                    ?: stringResource(R.string.curve_pick)
+                            )
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            Targets.categoryRes.forEach { (cat, labelRes) ->
+                                val items = targets.filter { it.category == cat }
+                                if (items.isNotEmpty()) {
                                     DropdownMenuItem(
-                                        text = { Text(t.name + " - " + stringResource(Targets.confidenceRes(t.confidence))) },
-                                        onClick = { onSelect(t.id); menuOpen = false; report = null },
+                                        text = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
+                                        onClick = {},
+                                        enabled = false,
                                     )
+                                    items.forEach { t ->
+                                        DropdownMenuItem(
+                                            text = { Text(t.name + " - " + stringResource(Targets.confidenceRes(t.confidence))) },
+                                            onClick = { onSelect(t.id); menuOpen = false; report = null },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    AnimatedContent(
+                        targetState = target,
+                        transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
+                        label = "curveInfo",
+                    ) { t ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (t != null) {
+                                if (t.application.isNotEmpty()) Text(t.application, style = MaterialTheme.typography.bodyMedium)
+                                if (t.sourceNote.isNotEmpty()) Text(t.sourceNote, style = MaterialTheme.typography.bodySmall)
+                                t.limitations.forEach { Text("- $it", style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    }
+                    TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.open_library)) }
                 }
-                target?.let { t ->
-                    if (t.application.isNotEmpty()) Text(t.application, style = MaterialTheme.typography.bodyMedium)
-                    if (t.sourceNote.isNotEmpty()) Text(t.sourceNote, style = MaterialTheme.typography.bodySmall)
-                    t.limitations.forEach { Text("- $it", style = MaterialTheme.typography.bodySmall) }
-                }
-                TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.open_library)) }
             }
         }
 
-        ElevatedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.test_settings), style = MaterialTheme.typography.titleMedium)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.bt_mode), Modifier.weight(1f))
-                    Switch(checked = bt, onCheckedChange = { bt = it }, enabled = !running)
-                }
-                Text(stringResource(R.string.runs_count), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (i in 1..3) FilterChip(selected = runsN == i, onClick = { runsN = i }, label = { Text("$i") }, enabled = !running)
-                }
-                Text(stringResource(R.string.mic_title), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(R.string.mic_auto, R.string.mic_mic, R.string.mic_second).forEachIndexed { i, res ->
-                        FilterChip(selected = micMode == i, onClick = { micMode = i }, label = { Text(stringResource(res)) }, enabled = !running && !live)
+        Appear(1) {
+            ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.test_settings), style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.bt_mode), Modifier.weight(1f))
+                        Switch(checked = bt, onCheckedChange = { bt = it }, enabled = !running)
+                    }
+                    Text(stringResource(R.string.runs_count), style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (i in 1..3) FilterChip(selected = runsN == i, onClick = { runsN = i }, label = { Text("$i") }, enabled = !running)
+                    }
+                    Text(stringResource(R.string.mic_title), style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(R.string.mic_auto, R.string.mic_mic, R.string.mic_second).forEachIndexed { i, res ->
+                            FilterChip(selected = micMode == i, onClick = { micMode = i }, label = { Text(stringResource(res)) }, enabled = !running && !live)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.mic_corr), Modifier.weight(1f))
+                        Switch(checked = micCorr, onCheckedChange = { micCorr = it }, enabled = !running)
+                    }
+                    Text(stringResource(R.string.mic_corr_info), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.strength_label, (strength * 100).toInt()), style = MaterialTheme.typography.labelLarge)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Slider(value = strength, onValueChange = { strength = it }, valueRange = 0.25f..1f)
+                    }
+                    AnimatedContent(
+                        targetState = running,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
+                        label = "runButton",
+                    ) { isRunning ->
+                        if (isRunning) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { cancelFlag.set(true) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    ),
+                                ) { Text(stringResource(R.string.cancel_test)) }
+                                LinearProgressIndicator(progress = { animProgress }, modifier = Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    pendingLive = false
+                                    if (hasMic()) startSweep() else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                enabled = !live,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.start_test)) }
+                        }
+                    }
+                    AnimatedContent(
+                        targetState = status,
+                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                        label = "status",
+                    ) { s ->
+                        if (s.isNotEmpty()) Text(s, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.mic_corr), Modifier.weight(1f))
-                    Switch(checked = micCorr, onCheckedChange = { micCorr = it }, enabled = !running)
-                }
-                Text(stringResource(R.string.mic_corr_info), style = MaterialTheme.typography.bodySmall)
-                Text(stringResource(R.string.strength_label, (strength * 100).toInt()), style = MaterialTheme.typography.labelLarge)
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Slider(value = strength, onValueChange = { strength = it }, valueRange = 0.25f..1f)
-                }
-                if (running) {
-                    Button(
-                        onClick = { cancelFlag.set(true) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                    ) { Text(stringResource(R.string.cancel_test)) }
-                    LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-                } else {
-                    Button(
-                        onClick = {
-                            pendingLive = false
-                            if (hasMic()) startSweep() else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        enabled = !live,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.start_test)) }
-                }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
             }
         }
 
-        ElevatedCard {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.spectrum_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Switch(checked = showSpectrum, onCheckedChange = { showSpectrum = it })
-                }
-                if (showSpectrum) {
-                    Text(stringResource(R.string.spectrum_hint), style = MaterialTheme.typography.bodySmall)
-                    SpectrumChart(spectrum)
-                    OutlinedButton(
-                        onClick = {
-                            if (live) {
-                                stopFlag.set(true)
-                            } else {
-                                pendingLive = true
-                                if (hasMic()) startLive() else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        enabled = !running,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(if (live) R.string.live_stop else R.string.live_start)) }
+        Appear(2) {
+            ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.spectrum_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Switch(checked = showSpectrum, onCheckedChange = { showSpectrum = it })
+                    }
+                    AnimatedVisibility(visible = showSpectrum) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.spectrum_hint), style = MaterialTheme.typography.bodySmall)
+                            SpectrumChart(spectrum)
+                            OutlinedButton(
+                                onClick = {
+                                    if (live) {
+                                        stopFlag.set(true)
+                                    } else {
+                                        pendingLive = true
+                                        if (hasMic()) startLive() else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                enabled = !running,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(if (live) R.string.live_stop else R.string.live_start)) }
+                        }
+                    }
                 }
             }
         }
@@ -399,44 +445,46 @@ internal fun TestScreen(
             val lowSuffix = stringResource(R.string.band_low_conf)
             val okMsg = stringResource(R.string.applied_ok)
             val badMsg = stringResource(R.string.applied_unverified)
-            ElevatedCard {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.result_title), style = MaterialTheme.typography.titleMedium)
-                    if (!bp.simNow.isNaN() && !bp.simPred.isNaN()) {
-                        Text(stringResource(R.string.pred_similarity, Math.round(bp.simNow).toInt(), Math.round(bp.simPred).toInt()))
-                    }
-                    ResponseChart(rep)
-                    if (rep.unreliable.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.low_conf_areas, rep.unreliable.joinToString(", ")),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Column {
-                            SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
-                                val lbl = if (hz >= 1000) "${hz / 1000}k" else "$hz"
-                                Text(
-                                    String.format(Locale.US, "%s Hz: %+.1f dB -> %d", lbl, bp.gains[i], bp.levels[i]) + (if (bp.lowConf[i]) lowSuffix else ""),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
+            Appear(0) {
+                ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.result_title), style = MaterialTheme.typography.titleMedium)
+                        if (!bp.simNow.isNaN() && !bp.simPred.isNaN()) {
+                            Text(stringResource(R.string.pred_similarity, Math.round(bp.simNow).toInt(), Math.round(bp.simPred).toInt()))
+                        }
+                        ResponseChart(rep)
+                        if (rep.unreliable.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.low_conf_areas, rep.unreliable.joinToString(", ")),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Column {
+                                SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
+                                    val lbl = if (hz >= 1000) "${hz / 1000}k" else "$hz"
+                                    Text(
+                                        String.format(Locale.US, "%s Hz: %+.1f dB -> %d", lbl, bp.gains[i], bp.levels[i]) + (if (bp.lowConf[i]) lowSuffix else ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
                             }
                         }
+                        Button(onClick = {
+                            status = SamsungEq.apply(ctx, bp.levels).fold(
+                                { ok -> if (ok) okMsg else badMsg },
+                                { e -> ctx.getString(R.string.st_error, e.message ?: "") })
+                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
+                        FilledTonalButton(onClick = { onSendToEq(bp.levels.map { it.toDouble() }) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.send_to_eq))
+                        }
+                        OutlinedButton(onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("EQ", peqText(rep)))
+                            status = ctx.getString(R.string.peq_copied)
+                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.copy_peq)) }
                     }
-                    Button(onClick = {
-                        status = SamsungEq.apply(ctx, bp.levels).fold(
-                            { ok -> if (ok) okMsg else badMsg },
-                            { e -> ctx.getString(R.string.st_error, e.message ?: "") })
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
-                    FilledTonalButton(onClick = { onSendToEq(bp.levels.map { it.toDouble() }) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.send_to_eq))
-                    }
-                    OutlinedButton(onClick = {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("EQ", peqText(rep)))
-                        status = ctx.getString(R.string.peq_copied)
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.copy_peq)) }
                 }
             }
         }
