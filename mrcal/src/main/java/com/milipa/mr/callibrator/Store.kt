@@ -6,10 +6,16 @@ import org.json.JSONObject
 
 class UserCurve(val id: String, val name: String, val bands: List<Double>, val ptsF: DoubleArray?, val ptsDb: DoubleArray?)
 
-/** A saved equalizer setting; `output` is the audio output that was in use when it was saved. */
-class EqPreset(val id: String, val name: String, val levels: List<Int>, val output: String = "")
+/** A saved equalizer setting for one equalizer page; `output` is the audio output in use when it was saved. */
+class EqPreset(
+    val id: String,
+    val name: String,
+    val levels: List<Double>,
+    val output: String = "",
+    val page: String = "samsung9",
+)
 
-/** Small persistent store (SharedPreferences, JSON) for the user's own curves and saved equalizer settings. */
+/** Small persistent store (SharedPreferences, JSON) for the user's own curves, saved equalizer settings and the chosen page. */
 object Store {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("mrcal", Context.MODE_PRIVATE)
 
@@ -58,7 +64,13 @@ object Store {
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
                 val l = o.getJSONArray("levels")
-                EqPreset(o.getString("id"), o.getString("name"), (0 until l.length()).map { l.getInt(it) }, o.optString("out", ""))
+                EqPreset(
+                    o.getString("id"),
+                    o.getString("name"),
+                    (0 until l.length()).map { l.getDouble(it) },
+                    o.optString("out", ""),
+                    o.optString("page", "samsung9"),
+                )
             }
         } catch (e: Exception) {
             emptyList()
@@ -73,8 +85,16 @@ object Store {
             o.put("name", p.name)
             o.put("levels", JSONArray(p.levels))
             o.put("out", p.output)
+            o.put("page", p.page)
             a.put(o)
         }
         sp(ctx).edit().putString("presets", a.toString()).apply()
+    }
+
+    /** The equalizer page chosen on a non-Samsung device (empty = not chosen yet). */
+    fun getPage(ctx: Context): String = sp(ctx).getString("eq_page", "") ?: ""
+
+    fun setPage(ctx: Context, id: String) {
+        sp(ctx).edit().putString("eq_page", id).apply()
     }
 }
