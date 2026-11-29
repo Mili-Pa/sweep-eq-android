@@ -1,5 +1,7 @@
 package com.milipa.mr.callibrator
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
@@ -11,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,41 +25,41 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-private val BAND_C = intArrayOf(63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+/** A sound group is one or two frequency ranges; the bands that fall inside them follow the group slider. */
+private class SoundGroup(val nameRes: Int, val rangeText: String, val ranges: List<Pair<Double, Double>>)
 
 /**
- * A sound group is one or two frequency ranges. Each of the nine bands (one octave wide) gets a weight
- * from how much of its octave lies inside the ranges, so the groups follow real frequency ranges.
+ * Weight of each band for a group: the share of the band (between the geometric midpoints to its neighbours)
+ * that lies inside the group's ranges, scaled so the strongest band has weight 1.
  */
-private class SoundGroup(val nameRes: Int, val rangeText: String, ranges: List<Pair<Double, Double>>) {
-    val w: DoubleArray = weights(ranges)
-
-    companion object {
-        fun weights(ranges: List<Pair<Double, Double>>): DoubleArray {
-            val s2 = sqrt(2.0)
-            val raw = DoubleArray(9) { i ->
-                val c = BAND_C[i].toDouble()
-                val bl = c / s2
-                val bh = c * s2
-                var s = 0.0
-                for ((lo, hi) in ranges) {
-                    val a = max(lo, bl)
-                    val b = min(hi, bh)
-                    if (b > a) s += ln(b / a) / ln(2.0)
-                }
-                min(s, 1.0)
-            }
-            val m = raw.max()
-            return if (m > 0.0) DoubleArray(9) { raw[it] / m } else raw
+private fun groupWeights(centers: List<Int>, ranges: List<Pair<Double, Double>>): DoubleArray {
+    val n = centers.size
+    val c = centers.map { it.toDouble() }
+    val edges = DoubleArray(n + 1)
+    for (i in 1 until n) edges[i] = sqrt(c[i - 1] * c[i])
+    edges[0] = c[0] / sqrt(c[1] / c[0])
+    edges[n] = c[n - 1] * sqrt(c[n - 1] / c[n - 2])
+    val raw = DoubleArray(n) { i ->
+        val width = ln(edges[i + 1] / edges[i])
+        var s = 0.0
+        for ((lo, hi) in ranges) {
+            val a = max(lo, edges[i])
+            val b = min(hi, edges[i + 1])
+            if (b > a) s += ln(b / a)
         }
+        if (width > 0) min(s / width, 1.0) else 0.0
     }
+    val m = raw.max()
+    return if (m > 0.0) DoubleArray(n) { raw[it] / m } else raw
 }
 
 // Simple mode: four everyday groups
@@ -84,14 +87,16 @@ private val ADVANCED_GROUPS = listOf(
 )
 
 @Composable
-private fun GroupSlider(group: SoundGroup, bands: List<Double>, onBands: (List<Double>) -> Unit) {
+private fun GroupSlider(group: SoundGroup, profile: EqProfile, bands: List<Double>, onBands: (List<Double>) -> Unit) {
+    val n = profile.count
+    val w = groupWeights(profile.centers, group.ranges)
     var sw = 0.0
     var sw2 = 0.0
     var sv = 0.0
-    for (i in 0 until 9) {
-        sw += group.w[i]
-        sw2 += group.w[i] * group.w[i]
-        sv += group.w[i] * bands[i]
+    for (i in 0 until n) {
+        sw += w[i]
+        sw2 += w[i] * w[i]
+        sv += w[i] * bands[i]
     }
     val avg = if (sw > 0) sv / sw else 0.0
     val k = if (sw2 > 0) sw / sw2 else 0.0
@@ -100,12 +105,12 @@ private fun GroupSlider(group: SoundGroup, bands: List<Double>, onBands: (List<D
         Text(group.rangeText, style = MaterialTheme.typography.labelSmall)
     }
     Slider(
-        value = avg.toFloat().coerceIn(-10f, 10f),
+        value = avg.toFloat().coerceIn(profile.min.toFloat(), profile.max.toFloat()),
         onValueChange = { v ->
             val delta = v.toDouble() - avg
-            onBands(List(9) { i -> (bands[i] + delta * group.w[i] * k).coerceIn(-10.0, 10.0) })
+            onBands(List(n) { i -> (bands[i] + delta * w[i] * k).coerceIn(profile.min, profile.max) })
         },
-        valueRange = -10f..10f,
+        valueRange = profile.min.toFloat()..profile.max.toFloat(),
     )
 }
 
@@ -139,25 +144,119 @@ private fun saveAdvanced(ctx: Context, v: Boolean) {
     ctx.getSharedPreferences("mrcal", Context.MODE_PRIVATE).edit().putBoolean("advanced_groups", v).apply()
 }
 
-/** Manual 9-band equalizer talking to Samsung's Sound quality and effects app, with sound groups and saved settings. */
+private fun trimNum(v: Double): String = if (v == Math.floor(v)) v.toLong().toString() else v.toString()
+
+/** Settings of the custom equalizer: number of bands, their frequencies, range and step. */
 @Composable
-fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Double>) -> Unit) {
+private fun CustomConfig(profile: EqProfile, onApply: (EqProfile) -> Unit) {
     val ctx = LocalContext.current
+    var freqs by remember(profile) { mutableStateOf(profile.centers.map { it.toString() }) }
+    var minS by remember(profile) { mutableStateOf(trimNum(profile.min)) }
+    var maxS by remember(profile) { mutableStateOf(trimNum(profile.max)) }
+    var stepS by remember(profile) { mutableStateOf(trimNum(profile.step)) }
+    var bad by remember(profile) { mutableStateOf(false) }
+
+    ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.custom_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.custom_hint), style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.custom_count, freqs.size), Modifier.weight(1f))
+                OutlinedButton(onClick = { if (freqs.size > 2) freqs = freqs.dropLast(1) }) { Text("-") }
+                OutlinedButton(onClick = {
+                    if (freqs.size < 31) {
+                        val last = freqs.lastOrNull()?.toIntOrNull() ?: 1000
+                        freqs = freqs + min(last * 2, 20000).toString()
+                    }
+                }) { Text("+") }
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    freqs.forEachIndexed { i, s ->
+                        OutlinedTextField(
+                            value = s,
+                            onValueChange = { v -> freqs = freqs.toMutableList().also { it[i] = v.filter { c -> c.isDigit() } } },
+                            label = { Text(stringResource(R.string.custom_freq, i + 1)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = minS,
+                            onValueChange = { v -> minS = v.filter { c -> c.isDigit() || c == '.' || c == '-' } },
+                            label = { Text(stringResource(R.string.custom_min)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = maxS,
+                            onValueChange = { v -> maxS = v.filter { c -> c.isDigit() || c == '.' || c == '-' } },
+                            label = { Text(stringResource(R.string.custom_max)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = stepS,
+                            onValueChange = { v -> stepS = v.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text(stringResource(R.string.custom_step)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            if (bad) Text(stringResource(R.string.custom_invalid), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Button(onClick = {
+                val c = freqs.map { it.toIntOrNull() ?: -1 }
+                val mn = minS.toDoubleOrNull()
+                val mx = maxS.toDoubleOrNull()
+                val st = stepS.toDoubleOrNull()
+                if (mn != null && mx != null && st != null && EqProfiles.validate(c, mn, mx, st)) {
+                    val p = EqProfiles.makeCustom(c, mn, mx, st)
+                    EqProfiles.saveCustom(ctx, p)
+                    bad = false
+                    onApply(p)
+                } else {
+                    bad = true
+                }
+            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.custom_apply)) }
+        }
+    }
+}
+
+/** One equalizer page: sound groups, band sliders, actions and the saved settings of this page. */
+@Composable
+private fun EqPage(
+    profile: EqProfile,
+    bands: List<Double>,
+    onBands: (List<Double>) -> Unit,
+    isSamsung: Boolean,
+    output: OutputInfo,
+    onCustomChanged: (EqProfile) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val n = profile.count
     var status by remember { mutableStateOf("") }
-    var presets by remember { mutableStateOf(Store.loadPresets(ctx)) }
+    var allPresets by remember { mutableStateOf(Store.loadPresets(ctx)) }
     var saveDialog by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<EqPreset?>(null) }
     var advanced by remember { mutableStateOf(loadAdvanced(ctx)) }
-    val levels = IntArray(9) { SamsungEq.clamp(bands[it]) }
+    val levels = List(n) { profile.clamp(bands[it]) }
     // the chart follows the sliders smoothly
-    val animLevels = List(9) { i -> animateFloatAsState(levels[i].toFloat(), tween(250), label = "level").value }
+    val animLevels = List(n) { i -> animateFloatAsState(levels[i].toFloat(), tween(250), label = "level").value }
     val lineColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val okMsg = stringResource(R.string.applied_ok)
     val badMsg = stringResource(R.string.applied_unverified)
+    val copiedMsg = stringResource(R.string.values_copied)
+    val canSamsung = profile.samsung && isSamsung
+    val presets = allPresets.filter { it.page == profile.id }
+    val span = max(abs(profile.min), abs(profile.max)).toFloat().coerceAtLeast(1f)
 
     fun persist(list: List<EqPreset>) {
-        presets = list
+        allPresets = list
         Store.savePresets(ctx, list)
     }
 
@@ -165,6 +264,16 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (profile.custom) {
+            Appear(0) { CustomConfig(profile, onCustomChanged) }
+        }
+        if (profile.id == EqProfiles.PM6.id) {
+            Text(stringResource(R.string.page_pm6_hint), style = MaterialTheme.typography.bodySmall)
+        }
+        if (profile.id == EqProfiles.GENERIC9.id) {
+            Text(stringResource(R.string.page_generic_hint), style = MaterialTheme.typography.bodySmall)
+        }
+
         Appear(0) {
             ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -193,7 +302,7 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Column {
                                     val list = if (adv) ADVANCED_GROUPS else SIMPLE_GROUPS
-                                    list.forEach { grp -> GroupSlider(grp, bands, onBands) }
+                                    list.forEach { grp -> GroupSlider(grp, profile, bands, onBands) }
                                 }
                             }
                         }
@@ -205,53 +314,69 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
         Appear(1) {
             ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.eq_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(if (profile.samsung) R.string.eq_title else R.string.bands_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Canvas(Modifier.fillMaxWidth().height(150.dp)) {
                                 val w = size.width
                                 val h = size.height
-                                fun x(i: Int): Float = w * (i + 0.5f) / 9f
-                                fun y(v: Float): Float = h / 2f - (v.coerceIn(-12f, 12f) / 12f) * (h / 2f)
-                                for (g in listOf(-10, -5, 0, 5, 10)) {
-                                    drawLine(gridColor, Offset(0f, y(g.toFloat())), Offset(w, y(g.toFloat())), strokeWidth = if (g == 0) 3f else 1f)
+                                val top = span * 1.2f
+                                fun x(i: Int): Float = w * (i + 0.5f) / n
+                                fun y(v: Float): Float = h / 2f - (v.coerceIn(-top, top) / top) * (h / 2f)
+                                for (g in listOf(-1f, -0.5f, 0f, 0.5f, 1f)) {
+                                    drawLine(gridColor, Offset(0f, y(g * span)), Offset(w, y(g * span)), strokeWidth = if (g == 0f) 3f else 1f)
                                 }
                                 val p = Path()
                                 animLevels.forEachIndexed { i, d -> if (i == 0) p.moveTo(x(i), y(d)) else p.lineTo(x(i), y(d)) }
                                 drawPath(p, lineColor, style = Stroke(width = 5f))
                                 animLevels.forEachIndexed { i, d -> drawCircle(lineColor, 7f, Offset(x(i), y(d))) }
                             }
-                            SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
+                            val steps = (((profile.max - profile.min) / profile.step).toInt() - 1).coerceAtLeast(0)
+                            profile.centers.forEachIndexed { i, hz ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", Modifier.width(44.dp))
+                                    Text(if (hz >= 1000) trimNum(hz / 1000.0) + "k" else "$hz", Modifier.width(48.dp))
                                     Slider(
-                                        value = bands[i].toFloat().coerceIn(-10f, 10f),
-                                        onValueChange = { v -> onBands(bands.toMutableList().also { it[i] = Math.round(v).toDouble() }) },
-                                        valueRange = -10f..10f,
-                                        steps = 19,
+                                        value = bands[i].toFloat().coerceIn(profile.min.toFloat(), profile.max.toFloat()),
+                                        onValueChange = { v -> onBands(bands.toMutableList().also { it[i] = profile.clamp(v.toDouble()) }) },
+                                        valueRange = profile.min.toFloat()..profile.max.toFloat(),
+                                        steps = steps,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Text("${levels[i]}", Modifier.width(36.dp))
+                                    Text(profile.fmt(levels[i]), Modifier.width(44.dp))
                                 }
                             }
                         }
                     }
-                    Button(onClick = {
-                        status = SamsungEq.apply(ctx, levels).fold(
-                            { ok -> if (ok) okMsg else badMsg },
-                            { e -> ctx.getString(R.string.st_error, e.message ?: "") })
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
-                    FilledTonalButton(onClick = {
-                        status = SamsungEq.read(ctx).fold(
-                            { v -> onBands(v.map { it.toDouble() }); ctx.getString(R.string.current_values, v.joinToString(", ")) },
-                            { e -> ctx.getString(R.string.st_error, e.message ?: "") })
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.read_current)) }
-                    OutlinedButton(onClick = { onBands(List(9) { 0.0 }) }, modifier = Modifier.fillMaxWidth()) {
+                    if (canSamsung) {
+                        Button(onClick = {
+                            status = SamsungEq.apply(ctx, IntArray(n) { levels[it].toInt() }).fold(
+                                { ok -> if (ok) okMsg else badMsg },
+                                { e -> ctx.getString(R.string.st_error, e.message ?: "") })
+                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
+                        FilledTonalButton(onClick = {
+                            status = SamsungEq.read(ctx).fold(
+                                { v -> onBands(v.map { it.toDouble() }); ctx.getString(R.string.current_values, v.joinToString(", ")) },
+                                { e -> ctx.getString(R.string.st_error, e.message ?: "") })
+                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.read_current)) }
+                    } else {
+                        Button(onClick = {
+                            val text = profile.centers.indices.joinToString("\n") { i -> profile.centers[i].toString() + " Hz: " + profile.fmt(levels[i]) }
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("EQ", text))
+                            status = copiedMsg
+                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.copy_values)) }
+                    }
+                    OutlinedButton(onClick = { onBands(profile.zero()) }, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.zero_sliders))
                     }
-                    TextButton(onClick = {
-                        SamsungEq.openEqualizer(ctx).onFailure { status = ctx.getString(R.string.st_error, it.message ?: "") }
-                    }) { Text(stringResource(R.string.open_samsung)) }
+                    if (canSamsung) {
+                        TextButton(onClick = {
+                            SamsungEq.openEqualizer(ctx).onFailure { status = ctx.getString(R.string.st_error, it.message ?: "") }
+                        }) { Text(stringResource(R.string.open_samsung)) }
+                    }
                     AnimatedContent(
                         targetState = status,
                         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
@@ -279,12 +404,14 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
                                             Text(stringResource(R.string.preset_output, pr.output), style = MaterialTheme.typography.bodySmall)
                                         }
                                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                            Text(pr.levels.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                                            Text(pr.levels.joinToString(", ") { profile.fmt(it) }, style = MaterialTheme.typography.bodySmall)
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(onClick = { onBands(pr.levels.map { it.toDouble() }) }) { Text(stringResource(R.string.preset_load)) }
+                                            TextButton(onClick = {
+                                                if (pr.levels.size == n) onBands(pr.levels)
+                                            }) { Text(stringResource(R.string.preset_load)) }
                                             TextButton(onClick = { renaming = pr }) { Text(stringResource(R.string.preset_rename)) }
-                                            TextButton(onClick = { persist(presets.filter { it.id != pr.id }) }) { Text(stringResource(R.string.preset_delete)) }
+                                            TextButton(onClick = { persist(allPresets.filter { it.id != pr.id }) }) { Text(stringResource(R.string.preset_delete)) }
                                         }
                                     }
                                 }
@@ -301,7 +428,7 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
             title = stringResource(R.string.preset_save),
             initial = stringResource(R.string.preset_default_name, presets.size + 1),
             onConfirm = { nm ->
-                persist(presets + EqPreset("p" + System.currentTimeMillis(), nm, levels.toList(), output.label))
+                persist(allPresets + EqPreset("p" + System.currentTimeMillis(), nm, levels, output.label, profile.id))
                 saveDialog = false
             },
             onDismiss = { saveDialog = false },
@@ -313,10 +440,77 @@ fun EqualizerScreen(bands: List<Double>, output: OutputInfo, onBands: (List<Doub
             title = stringResource(R.string.preset_rename),
             initial = rn.name,
             onConfirm = { nm ->
-                persist(presets.map { if (it.id == rn.id) EqPreset(it.id, nm, it.levels, it.output) else it })
+                persist(allPresets.map { if (it.id == rn.id) EqPreset(it.id, nm, it.levels, it.output, it.page) else it })
                 renaming = null
             },
             onDismiss = { renaming = null },
+        )
+    }
+}
+
+/**
+ * The equalizer tab: a row of pages (Samsung 9-band, 6 dB, 9-band, custom). The Samsung page only works on
+ * Samsung devices; elsewhere it is disabled and a chooser asks which page to use first.
+ */
+@Composable
+fun EqualizerScreen(
+    profiles: List<EqProfile>,
+    page: String,
+    onPage: (String) -> Unit,
+    isSamsung: Boolean,
+    values: Map<String, List<Double>>,
+    onValues: (String, List<Double>) -> Unit,
+    output: OutputInfo,
+    onCustomChanged: (EqProfile) -> Unit,
+) {
+    val allowed = profiles.filter { !it.samsung || isSamsung }
+    val current = profiles.firstOrNull { it.id == page && (!it.samsung || isSamsung) } ?: allowed.first()
+    val key = current.id + ":" + current.centers.joinToString(",") + ":" + current.min + ":" + current.max + ":" + current.step
+
+    Column(Modifier.fillMaxSize()) {
+        ScrollableTabRow(selectedTabIndex = profiles.indexOf(current).coerceAtLeast(0), edgePadding = 8.dp) {
+            profiles.forEach { p ->
+                val enabled = !p.samsung || isSamsung
+                Tab(
+                    selected = p.id == current.id,
+                    onClick = { onPage(p.id) },
+                    enabled = enabled,
+                    text = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(stringResource(p.titleRes))
+                            if (!enabled) Text(stringResource(R.string.page_unavailable), style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                )
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            AnimatedContent(
+                targetState = key,
+                transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
+                label = "eqPage",
+            ) { _ ->
+                val bands = values[current.id]?.takeIf { it.size == current.count } ?: current.zero()
+                EqPage(current, bands, { onValues(current.id, it) }, isSamsung, output, onCustomChanged)
+            }
+        }
+    }
+
+    // On a non-Samsung device nothing is chosen yet: ask which equalizer page to use (Samsung is not offered).
+    if (page.isEmpty() && !isSamsung) {
+        AlertDialog(
+            onDismissRequest = { onPage(EqProfiles.GENERIC9.id) },
+            title = { Text(stringResource(R.string.choose_page_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    allowed.forEach { p ->
+                        TextButton(onClick = { onPage(p.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(p.titleRes))
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
         )
     }
 }
