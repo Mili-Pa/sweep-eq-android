@@ -1,0 +1,23 @@
+<resources>
+    <string name="page_samsung">Samsung 9-band</string>
+    <string name="page_pm6">6 dB equalizer</string>
+    <string name="page_generic">9-band equalizer</string>
+    <string name="page_custom">Custom equalizer</string>
+    <string name="page_pm6_hint">Bands at 85, 150, 300, 1000, 2100, 4500, 8000, 12500 and 16000 Hz. Range -6 to +6 dB in steps of 1.</string>
+    <string name="page_generic_hint">Nine octave bands from 63 Hz to 16 kHz, range -10 to +10 in steps of 1. Nothing is sent anywhere from this page: set the values here and copy them into the equalizer you use.</string>
+    <string name="page_unavailable">Samsung only</string>
+    <string name="choose_page_title">Choose an equalizer</string>
+    <string name="copy_values">Copy values</string>
+    <string name="values_copied">Values copied.</string>
+    <string name="profile_label">Equalizer: %1$s</string>
+    <string name="custom_title">Custom equalizer settings</string>
+    <string name="custom_count">Number of bands: %1$d</string>
+    <string name="custom_freq">Band %1$d (Hz)</string>
+    <string name="custom_min">Minimum (dB)</string>
+    <string name="custom_max">Maximum (dB)</string>
+    <string name="custom_step">Step (dB)</string>
+    <string name="custom_hint">If you don\'t know the frequencies of your equalizer\'s bands, you can find them with the spectrum chart in the Test tab.</string>
+    <string name="custom_apply">Apply settings</string>
+    <string name="custom_invalid">Invalid settings: frequencies must increase between 20 and 20000 Hz, and the range and step must make sense.</string>
+    <string name="csv_only">Only CSV files are accepted.</string>
+</resources>

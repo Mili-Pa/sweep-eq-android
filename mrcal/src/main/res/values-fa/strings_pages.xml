@@ -1,0 +1,23 @@
+<resources>
+    <string name="page_samsung">سامسونگ ۹ باندی</string>
+    <string name="page_pm6">اکولایزر ۶ دسی‌بل</string>
+    <string name="page_generic">اکولایزر ۹ باندی</string>
+    <string name="page_custom">اکولایزر سفارشی</string>
+    <string name="page_pm6_hint">باندها روی ۸۵، ۱۵۰، ۳۰۰، ۱۰۰۰، ۲۱۰۰، ۴۵۰۰، ۸۰۰۰، ۱۲۵۰۰ و ۱۶۰۰۰ هرتز هستن. بازه از ۶- تا ۶+ دسی‌بل با گام ۱.</string>
+    <string name="page_generic_hint">نُه باند اکتاوی از ۶۳ هرتز تا ۱۶ کیلوهرتز، بازه ۱۰- تا ۱۰+ با گام ۱. از این صفحه چیزی جایی فرستاده نمی‌شه: مقدارها رو همین‌جا تنظیم کن و توی اکولایزری که استفاده می‌کنی بزن.</string>
+    <string name="page_unavailable">فقط سامسونگ</string>
+    <string name="choose_page_title">یه اکولایزر انتخاب کن</string>
+    <string name="copy_values">کپی مقادیر</string>
+    <string name="values_copied">مقادیر کپی شد.</string>
+    <string name="profile_label">اکولایزر: %1$s</string>
+    <string name="custom_title">تنظیمات اکولایزر سفارشی</string>
+    <string name="custom_count">تعداد باندها: %1$d</string>
+    <string name="custom_freq">باند %1$d (هرتز)</string>
+    <string name="custom_min">حداقل (دسی‌بل)</string>
+    <string name="custom_max">حداکثر (دسی‌بل)</string>
+    <string name="custom_step">گام (دسی‌بل)</string>
+    <string name="custom_hint">اگه فرکانس باندهای اکولایزرت رو نمی‌دونی، می‌تونی با نمودار طیف توی تب تست پیداشون کنی.</string>
+    <string name="custom_apply">اعمال تنظیمات</string>
+    <string name="custom_invalid">تنظیمات معتبر نیست: فرکانس‌ها باید بین ۲۰ تا ۲۰۰۰۰ هرتز و صعودی باشن و بازه و گام هم منطقی باشن.</string>
+    <string name="csv_only">فقط فایل CSV قبول می‌شه.</string>
+</resources>
