@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,14 +22,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.Typeface as ComposeTypeface
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,6 +135,7 @@ private fun OutputBar(output: OutputInfo, auto: Boolean, onAuto: () -> Unit) {
 @Composable
 fun App() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var reloadKey by remember { mutableIntStateOf(0) }
     val targets = remember(reloadKey) { Targets.load(ctx) }
     var tab by remember { mutableIntStateOf(0) }
@@ -140,6 +144,8 @@ fun App() {
     var showAbout by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
     var lastTap by remember { mutableLongStateOf(0L) }
+    val pulse = remember { Animatable(1f) }
+    val spin = remember { Animatable(0f) }
     val output by rememberOutput()
 
     // Default curve: Harman In-Room, or Harman In-Ear 2019 while Bluetooth / wired headphones are the output.
@@ -150,32 +156,44 @@ fun App() {
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = {
-                    val full = stringResource(R.string.app_name)
-                    val rest = full.removePrefix("Mr.").trim()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // tapping "Mr." ten times (within 2 s between taps) opens the experimental audio-effect panel
-                        Text(
-                            "Mr.",
-                            Modifier.clickable(
+                title = { Text(stringResource(R.string.app_name)) },
+                actions = {
+                    // Invisible hidden button next to the license button: ten quick taps open the experimental
+                    // audio-effect panel. Each tap makes the license icon pulse, the tenth one spins it.
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) {
                                 val now = System.currentTimeMillis()
                                 taps = if (now - lastTap > 2000) 1 else taps + 1
                                 lastTap = now
+                                scope.launch {
+                                    pulse.animateTo(1.3f, tween(80))
+                                    pulse.animateTo(1f, tween(140))
+                                }
                                 if (taps >= 10) {
                                     taps = 0
+                                    scope.launch {
+                                        spin.animateTo(360f, tween(700))
+                                        spin.snapTo(0f)
+                                    }
                                     openEffectPanel(ctx)
                                 }
+                            }
+                    )
+                    IconButton(onClick = { showAbout = true }) {
+                        Icon(
+                            Icons.Filled.Info,
+                            contentDescription = stringResource(R.string.about_open),
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = pulse.value
+                                scaleY = pulse.value
+                                rotationZ = spin.value
                             },
                         )
-                        Text(" " + rest)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showAbout = true }) {
-                        Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.about_open))
                     }
                 },
             )
