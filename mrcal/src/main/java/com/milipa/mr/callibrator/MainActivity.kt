@@ -7,8 +7,14 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -121,11 +127,23 @@ private fun openEffectPanel(ctx: Context) {
 private fun OutputBar(output: OutputInfo, auto: Boolean, onAuto: () -> Unit) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(12.dp)) {
-            Text(stringResource(R.string.output_now, output.label), style = MaterialTheme.typography.bodyMedium)
-            if (auto) {
-                Text(stringResource(R.string.auto_curve_hint), style = MaterialTheme.typography.bodySmall)
-            } else {
-                TextButton(onClick = onAuto) { Text(stringResource(R.string.use_auto_curve)) }
+            AnimatedContent(
+                targetState = output.label,
+                transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
+                label = "output",
+            ) { label ->
+                Text(stringResource(R.string.output_now, label), style = MaterialTheme.typography.bodyMedium)
+            }
+            AnimatedContent(
+                targetState = auto,
+                transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) },
+                label = "auto",
+            ) { isAuto ->
+                if (isAuto) {
+                    Text(stringResource(R.string.auto_curve_hint), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    TextButton(onClick = onAuto) { Text(stringResource(R.string.use_auto_curve)) }
+                }
             }
         }
     }
@@ -222,26 +240,41 @@ fun App() {
         },
     ) { pad ->
         Surface(Modifier.padding(pad).fillMaxSize()) {
-            when (tab) {
-                0 -> Column(Modifier.fillMaxSize()) {
-                    OutputBar(output, !pickedValid) { pickedId = null }
-                    Box(Modifier.weight(1f)) {
-                        TestScreen(
-                            targets = targets,
-                            selectedId = effectiveId,
-                            onSelect = { pickedId = it },
-                            onOpenLibrary = { tab = 1 },
-                            onSendToEq = { v -> eqBands = v; tab = 2 },
-                        )
+            // Tabs slide in from the side they sit on and fade
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    if (targetState > initialState) {
+                        (slideInHorizontally(tween(300)) { it / 4 } + fadeIn(tween(300))) togetherWith
+                            (slideOutHorizontally(tween(300)) { -it / 4 } + fadeOut(tween(200)))
+                    } else {
+                        (slideInHorizontally(tween(300)) { -it / 4 } + fadeIn(tween(300))) togetherWith
+                            (slideOutHorizontally(tween(300)) { it / 4 } + fadeOut(tween(200)))
                     }
+                },
+                label = "tabs",
+            ) { current ->
+                when (current) {
+                    0 -> Column(Modifier.fillMaxSize()) {
+                        OutputBar(output, !pickedValid) { pickedId = null }
+                        Box(Modifier.weight(1f)) {
+                            TestScreen(
+                                targets = targets,
+                                selectedId = effectiveId,
+                                onSelect = { pickedId = it },
+                                onOpenLibrary = { tab = 1 },
+                                onSendToEq = { v -> eqBands = v; tab = 2 },
+                            )
+                        }
+                    }
+                    1 -> LibraryScreen(
+                        targets = targets,
+                        selectedId = effectiveId,
+                        onUse = { pickedId = it; tab = 0 },
+                        onChanged = { reloadKey++ },
+                    )
+                    else -> EqualizerScreen(eqBands, output) { eqBands = it }
                 }
-                1 -> LibraryScreen(
-                    targets = targets,
-                    selectedId = effectiveId,
-                    onUse = { pickedId = it; tab = 0 },
-                    onChanged = { reloadKey++ },
-                )
-                else -> EqualizerScreen(eqBands, output) { eqBands = it }
             }
         }
     }
