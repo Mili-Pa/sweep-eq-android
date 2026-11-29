@@ -3,6 +3,7 @@ package com.milipa.mr.callibrator
 import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -158,13 +159,22 @@ fun App() {
     val targets = remember(reloadKey) { Targets.load(ctx) }
     var tab by remember { mutableIntStateOf(0) }
     var pickedId by remember { mutableStateOf<String?>(null) }
-    var eqBands by remember { mutableStateOf(List(9) { 0.0 }) }
     var showAbout by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
     var lastTap by remember { mutableLongStateOf(0L) }
     val pulse = remember { Animatable(1f) }
     val spin = remember { Animatable(0f) }
     val output by rememberOutput()
+
+    // Equalizer pages. The Samsung page is the default on Samsung devices; elsewhere the user picks a page
+    // (the Samsung one is not selectable) and the choice is remembered.
+    val isSamsung = remember { Build.MANUFACTURER.equals("samsung", ignoreCase = true) }
+    var custom by remember { mutableStateOf(EqProfiles.loadCustom(ctx)) }
+    val profiles = listOf(EqProfiles.SAMSUNG9, EqProfiles.PM6, EqProfiles.GENERIC9, custom)
+    var eqPage by remember { mutableStateOf(if (isSamsung) EqProfiles.SAMSUNG9.id else Store.getPage(ctx)) }
+    val eqValues = remember { mutableStateMapOf<String, List<Double>>() }
+    val activeProfile = profiles.firstOrNull { it.id == eqPage && (!it.samsung || isSamsung) }
+        ?: (if (isSamsung) EqProfiles.SAMSUNG9 else EqProfiles.GENERIC9)
 
     // Default curve: Harman In-Room, or Harman In-Ear 2019 while Bluetooth / wired headphones are the output.
     val autoId = if (output.headphones) "harman_inear_2019" else "harman_in_room"
@@ -263,7 +273,14 @@ fun App() {
                                 selectedId = effectiveId,
                                 onSelect = { pickedId = it },
                                 onOpenLibrary = { tab = 1 },
-                                onSendToEq = { v -> eqBands = v; tab = 2 },
+                                profile = activeProfile,
+                                isSamsung = isSamsung,
+                                onSendToEq = { v ->
+                                    eqValues[activeProfile.id] = v
+                                    eqPage = activeProfile.id
+                                    if (!isSamsung) Store.setPage(ctx, activeProfile.id)
+                                    tab = 2
+                                },
                             )
                         }
                     }
@@ -273,7 +290,22 @@ fun App() {
                         onUse = { pickedId = it; tab = 0 },
                         onChanged = { reloadKey++ },
                     )
-                    else -> EqualizerScreen(eqBands, output) { eqBands = it }
+                    else -> EqualizerScreen(
+                        profiles = profiles,
+                        page = eqPage,
+                        onPage = { id ->
+                            eqPage = id
+                            if (!isSamsung) Store.setPage(ctx, id)
+                        },
+                        isSamsung = isSamsung,
+                        values = eqValues,
+                        onValues = { id, v -> eqValues[id] = v },
+                        output = output,
+                        onCustomChanged = { p ->
+                            custom = p
+                            eqValues.remove(p.id)
+                        },
+                    )
                 }
             }
         }

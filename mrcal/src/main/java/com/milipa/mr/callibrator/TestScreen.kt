@@ -17,6 +17,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -39,6 +43,7 @@ import com.example.sweepeq.AutoEq
 import com.example.sweepeq.AutoEqPipeline
 import com.example.sweepeq.Cal
 import com.example.sweepeq.Features
+import com.example.sweepeq.GraphicFitter
 import com.example.sweepeq.Params
 import com.example.sweepeq.Pipeline
 import com.example.sweepeq.Plan
@@ -48,14 +53,12 @@ import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.math.exp
 import kotlin.math.ln
 import com.example.sweepeq.Targets as EngineTargets
 
-/** Grid indices (25 Hz * 2^(i/12)) closest to the nine Samsung bands. */
-private val IDX = intArrayOf(16, 28, 40, 52, 64, 76, 88, 100, 112)
-
 private class BandPlan(
-    val levels: IntArray,
+    val levels: DoubleArray,
     val lowConf: BooleanArray,
     val gains: DoubleArray,
     val simNow: Double,
@@ -76,8 +79,11 @@ private fun simCentered(grid: DoubleArray, d: DoubleArray): Double {
     return Pipeline.similarity(grid, DoubleArray(d.size) { d[it] - m })
 }
 
-/** Shaped (AutoEq-style) correction curve fitted to the nine Samsung bands, integer steps within +-10. */
-private fun planBands(rep: Report, strength: Double): BandPlan {
+/**
+ * Shaped (AutoEq-style) correction curve fitted to the bands of the selected equalizer: its band frequencies,
+ * range and step decide what the result looks like.
+ */
+private fun planBands(rep: Report, strength: Double, profile: EqProfile): BandPlan {
     val n = rep.grid.size
     val mask = Features.ignoreMask(rep.grid, rep.features)
     val eq = AutoEq.shape(rep.grid, rep.resid, rep.conf, mask, 6.0, -8.0, 0.6)
@@ -86,13 +92,14 @@ private fun planBands(rep: Report, strength: Double): BandPlan {
         val f = rep.grid[it]
         if (rep.resid[it].isNaN() || mask[it] || rep.conf[it] < 0.2 || f < 50.0 || f > 18000.0) 0.0 else rep.conf[it]
     }
-    val centers = DoubleArray(9) { SamsungEq.BANDS_HZ[it].toDouble() }
-    val fit = AutoEq.fitGraphic(rep.grid, tgt, w, centers, 10)
-    val low = BooleanArray(9)
-    for (k in 0 until 9) {
+    val centers = DoubleArray(profile.count) { profile.centers[it].toDouble() }
+    val fit = GraphicFitter.fit(rep.grid, tgt, w, centers, profile.min, profile.max, profile.step)
+    val low = BooleanArray(profile.count)
+    for (k in 0 until profile.count) {
+        val idx = Math.round(12.0 * ln(centers[k] / 25.0) / ln(2.0)).toInt().coerceIn(0, n - 1)
         var cf = 0.0
         var c = 0
-        for (i in (IDX[k] - 2)..(IDX[k] + 2)) {
+        for (i in (idx - 2)..(idx + 2)) {
             if (i < 0 || i >= n) continue
             if (rep.resid[i].isNaN()) continue
             cf += rep.conf[i]
@@ -104,6 +111,9 @@ private fun planBands(rep: Report, strength: Double): BandPlan {
     return BandPlan(fit.levels, low, fit.gains, simCentered(rep.grid, rep.resid), simCentered(rep.grid, dev))
 }
 
+private fun freqLabel(hz: Int): String =
+    if (hz >= 1000) String.format(Locale.US, "%.1f", hz / 1000.0).removeSuffix(".0") + "k" else hz.toString()
+
 private fun peqText(rep: Report): String {
     val p = rep.profiles.getOrNull(1) ?: return ""
     val sb = StringBuilder()
@@ -114,25 +124,64 @@ private fun peqText(rep: Report): String {
     return sb.toString()
 }
 
-/** The two curves are drawn in from left to right every time a new result appears. */
+/**
+ * The two curves are drawn in from left to right every time a new result appears. Like the spectrum analyzer,
+ * it has frequency marks along the bottom, and touching or dragging on it shows which frequency that spot is.
+ */
 @Composable
 private fun ResponseChart(rep: Report) {
     val cT = MaterialTheme.colorScheme.primary
     val cM = MaterialTheme.colorScheme.tertiary
     val grid = MaterialTheme.colorScheme.outlineVariant
+    val cursorColor = MaterialTheme.colorScheme.onSurface
+    val tLabel = stringResource(R.string.legend_target)
+    val mLabel = stringResource(R.string.legend_measured)
     val prog = remember(rep) { Animatable(0f) }
     LaunchedEffect(rep) { prog.animateTo(1f, tween(900)) }
+    var cursorX by remember(rep) { mutableStateOf<Float?>(null) }
+    var wPx by remember { mutableIntStateOf(1) }
+    val f0 = ln(25.0)
+    val f1 = ln(16000.0)
+    val marks = listOf(
+        "50" to 50.0, "100" to 100.0, "200" to 200.0, "500" to 500.0,
+        "1k" to 1000.0, "2k" to 2000.0, "5k" to 5000.0, "10k" to 10000.0,
+    )
+
+    fun infoAt(x: Float): String {
+        val frac = (x / wPx).coerceIn(0f, 1f)
+        val f = exp(f0 + frac * (f1 - f0))
+        val i = Math.round(12.0 * ln(f / 25.0) / ln(2.0)).toInt().coerceIn(0, rep.grid.size - 1)
+        val m = rep.rel[i]
+        val mText = if (m.isNaN()) "-" else String.format(Locale.US, "%+.1f dB", m)
+        return String.format(Locale.US, "%.0f Hz   %s %+.1f dB   %s %s", rep.grid[i], tLabel, rep.target[i], mLabel, mText)
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Canvas(Modifier.fillMaxWidth().height(180.dp)) {
+            val cx = cursorX
+            Text(if (cx != null) infoAt(cx) else " ", style = MaterialTheme.typography.bodySmall)
+            Canvas(
+                Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .onSizeChanged { wPx = it.width.coerceAtLeast(1) }
+                    .pointerInput(rep) { detectTapGestures { cursorX = it.x } }
+                    .pointerInput(rep) {
+                        detectDragGestures(
+                            onDragStart = { cursorX = it.x },
+                            onDrag = { change, _ -> cursorX = change.position.x },
+                        )
+                    }
+            ) {
                 val w = size.width
                 val h = size.height
-                val f0 = ln(25.0)
-                val f1 = ln(16000.0)
                 fun x(f: Double): Float = w * ((ln(f) - f0) / (f1 - f0)).toFloat()
                 fun y(v: Double): Float = h / 2f - (v.toFloat().coerceIn(-15f, 15f) / 15f) * (h / 2f)
                 for (g in listOf(-10, -5, 0, 5, 10)) {
                     drawLine(grid, Offset(0f, y(g.toDouble())), Offset(w, y(g.toDouble())), strokeWidth = if (g == 0) 3f else 1f)
+                }
+                for ((_, f) in marks) {
+                    drawLine(grid, Offset(x(f), 0f), Offset(x(f), h), strokeWidth = 1f)
                 }
                 fun line(v: DoubleArray, color: Color) {
                     val p = Path()
@@ -155,22 +204,37 @@ private fun ResponseChart(rep: Report) {
                     line(rep.target, cT)
                     line(rep.rel, cM)
                 }
+                val c = cursorX
+                if (c != null) drawLine(cursorColor, Offset(c, 0f), Offset(c, h), strokeWidth = 2f)
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().height(18.dp)) {
+                val wDp = maxWidth
+                marks.forEach { (s, f) ->
+                    val frac = ((ln(f) - f0) / (f1 - f0)).toFloat()
+                    Text(
+                        s,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.offset(x = (wDp * frac - 8.dp).coerceAtLeast(0.dp)),
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                LegendItem(cT, stringResource(R.string.legend_target))
-                LegendItem(cM, stringResource(R.string.legend_measured))
+                LegendItem(cT, tLabel)
+                LegendItem(cM, mLabel)
             }
         }
     }
 }
 
-/** The test environment: curve menu, sweep measurement, optional spectrum, result applied to Samsung's EQ. */
+/** The test environment: curve menu, sweep measurement, optional spectrum, result fitted to the selected equalizer. */
 @Composable
 internal fun TestScreen(
     targets: List<Target>,
     selectedId: String,
     onSelect: (String) -> Unit,
     onOpenLibrary: () -> Unit,
+    profile: EqProfile,
+    isSamsung: Boolean,
     onSendToEq: (List<Double>) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -441,14 +505,17 @@ internal fun TestScreen(
 
         val rep = report
         if (rep != null) {
-            val bp = planBands(rep, strength.toDouble())
+            val bp = planBands(rep, strength.toDouble(), profile)
             val lowSuffix = stringResource(R.string.band_low_conf)
             val okMsg = stringResource(R.string.applied_ok)
             val badMsg = stringResource(R.string.applied_unverified)
+            val copiedMsg = stringResource(R.string.values_copied)
+            val canSamsung = profile.samsung && isSamsung
             Appear(0) {
                 ElevatedCard(Modifier.fillMaxWidth().animateContentSize()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.result_title), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.profile_label, stringResource(profile.titleRes)), style = MaterialTheme.typography.labelLarge)
                         if (!bp.simNow.isNaN() && !bp.simPred.isNaN()) {
                             Text(stringResource(R.string.pred_similarity, Math.round(bp.simNow).toInt(), Math.round(bp.simPred).toInt()))
                         }
@@ -462,21 +529,30 @@ internal fun TestScreen(
                         }
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Column {
-                                SamsungEq.BANDS_HZ.forEachIndexed { i, hz ->
-                                    val lbl = if (hz >= 1000) "${hz / 1000}k" else "$hz"
+                                profile.centers.forEachIndexed { i, hz ->
                                     Text(
-                                        String.format(Locale.US, "%s Hz: %+.1f dB -> %d", lbl, bp.gains[i], bp.levels[i]) + (if (bp.lowConf[i]) lowSuffix else ""),
+                                        String.format(Locale.US, "%s Hz: %+.1f dB -> %s", freqLabel(hz), bp.gains[i], profile.fmt(bp.levels[i])) +
+                                            (if (bp.lowConf[i]) lowSuffix else ""),
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
                             }
                         }
-                        Button(onClick = {
-                            status = SamsungEq.apply(ctx, bp.levels).fold(
-                                { ok -> if (ok) okMsg else badMsg },
-                                { e -> ctx.getString(R.string.st_error, e.message ?: "") })
-                        }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
-                        FilledTonalButton(onClick = { onSendToEq(bp.levels.map { it.toDouble() }) }, modifier = Modifier.fillMaxWidth()) {
+                        if (canSamsung) {
+                            Button(onClick = {
+                                status = SamsungEq.apply(ctx, IntArray(profile.count) { bp.levels[it].toInt() }).fold(
+                                    { ok -> if (ok) okMsg else badMsg },
+                                    { e -> ctx.getString(R.string.st_error, e.message ?: "") })
+                            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.apply_samsung)) }
+                        } else {
+                            Button(onClick = {
+                                val text = profile.centers.indices.joinToString("\n") { i -> profile.centers[i].toString() + " Hz: " + profile.fmt(bp.levels[i]) }
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("EQ", text))
+                                status = copiedMsg
+                            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.copy_values)) }
+                        }
+                        FilledTonalButton(onClick = { onSendToEq(bp.levels.toList()) }, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.send_to_eq))
                         }
                         OutlinedButton(onClick = {
